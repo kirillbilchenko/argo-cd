@@ -3549,6 +3549,68 @@ func Test_getHelmDependencyRepos(t *testing.T) {
 	assert.Equal(t, repos[1].Repo, repo2)
 }
 
+func Test_getHelmDependencyRepos_LegacyAndHTTP(t *testing.T) {
+	write := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, content := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+		}
+		return dir
+	}
+
+	t.Run("http dependency repository", func(t *testing.T) {
+		dir := write(t, map[string]string{"Chart.yaml": "apiVersion: v2\nname: a\nversion: 0.1.0\ndependencies:\n- name: d\n  version: 1.0.0\n  repository: http://charts.example.com\n"})
+		repos, err := getHelmDependencyRepos(dir)
+		require.NoError(t, err)
+		require.Len(t, repos, 1)
+		assert.Equal(t, "http://charts.example.com", repos[0].Repo)
+		assert.False(t, repos[0].EnableOCI)
+	})
+
+	t.Run("v1 chart with requirements.yaml", func(t *testing.T) {
+		dir := write(t, map[string]string{
+			"Chart.yaml":        "apiVersion: v1\nname: a\nversion: 0.1.0\n",
+			"requirements.yaml": "dependencies:\n- name: d\n  version: 1.0.0\n  repository: https://charts.example.com\n",
+		})
+		repos, err := getHelmDependencyRepos(dir)
+		require.NoError(t, err)
+		require.Len(t, repos, 1)
+		assert.Equal(t, "https://charts.example.com", repos[0].Repo)
+	})
+
+	t.Run("requirements.yaml replaces Chart.yaml dependencies like Helm", func(t *testing.T) {
+		dir := write(t, map[string]string{
+			"Chart.yaml":        "apiVersion: v2\nname: a\nversion: 0.1.0\ndependencies:\n- name: x\n  version: 1.0.0\n  repository: https://chart-yaml.example.com\n",
+			"requirements.yaml": "dependencies:\n- name: d\n  version: 1.0.0\n  repository: https://requirements.example.com\n",
+		})
+		repos, err := getHelmDependencyRepos(dir)
+		require.NoError(t, err)
+		require.Len(t, repos, 1)
+		assert.Equal(t, "https://requirements.example.com", repos[0].Repo)
+	})
+
+	t.Run("credentials are applied to requirements.yaml dependencies", func(t *testing.T) {
+		dir := write(t, map[string]string{
+			"Chart.yaml":        "apiVersion: v1\nname: a\nversion: 0.1.0\n",
+			"requirements.yaml": "dependencies:\n- name: d\n  version: 1.0.0\n  repository: https://private.example.com/charts\n",
+		})
+		repos, err := getHelmRepos(dir, []*v1alpha1.Repository{{Repo: "https://private.example.com/charts", Username: "u", Password: "p"}}, nil)
+		require.NoError(t, err)
+		require.Len(t, repos, 1)
+		assert.Equal(t, "u", repos[0].GetUsername())
+	})
+
+	t.Run("invalid requirements.yaml is an error", func(t *testing.T) {
+		dir := write(t, map[string]string{
+			"Chart.yaml":        "apiVersion: v1\nname: a\nversion: 0.1.0\n",
+			"requirements.yaml": "dependencies: [\n",
+		})
+		_, err := getHelmDependencyRepos(dir)
+		require.Error(t, err)
+	})
+}
+
 func TestResolveRevision(t *testing.T) {
 	expectedRevision := "03b17e0233e64787ffb5fcf65c740cc2a20822ba"
 	service, _, _ := newServiceWithOpt(t, func(gitClient *gitmocks.Client, _ *helmmocks.Client, _ *ocimocks.Client, paths *iomocks.TempPaths) {
